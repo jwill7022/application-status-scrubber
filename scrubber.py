@@ -1,6 +1,6 @@
 import json, os, time, webbrowser, html, base64
 from collections import Counter
-from email.utils import parseaddr
+from email.utils import parseaddr, parsedate_to_datetime
 import anthropic
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
@@ -17,6 +17,21 @@ OUT = "applications.html"
 CACHE = "classified.json"
 MODEL = "claude-haiku-5-5"
 STATUSES = ["Applied", "Interviewing", "Offer", "Rejected"]
+
+# Later stages override earlier ones when an application has several emails
+RANK = {"Applied": 1, "Interviewing": 2, "Rejected": 3, "Offer": 4}
+
+# Map company name variants to one name, e.g. "intuit careers": "intuit"
+ALIASES = {}
+
+# Sankey node and flow colors, keyed by the stage name
+STATUS_COLORS = {
+    "Applied": "#8a8f98",
+    "No response yet": "#e6b800",
+    "Interviewing": "#4a90d9",
+    "Offer": "#2e9e5b",
+    "Rejected": "#d64545",
+}
 
 client = anthropic.Anthropic()  # reads ANTHROPIC_API_KEY
 
@@ -119,15 +134,6 @@ def sync(service, cache):
     return cache
 
 
-from email.utils import parsedate_to_datetime
-
-# Later stages override earlier ones when an application has several emails
-RANK = {"Applied": 1, "Interviewing": 2, "Rejected": 3, "Offer": 4}
-
-# Map company name variants to one name, e.g. "intuit careers": "intuit"
-ALIASES = {}
-
-
 def norm(s):
     s = (s or "").lower().strip()
     return ALIASES.get(s, s)
@@ -144,11 +150,13 @@ def group_applications(cache):
                 "company": r["company"],
                 "role": r.get("role", ""),
                 "status": r["status"],
+                "seen": set(),
                 "last_date": None,
                 "emails": 0,
             }
         app = apps[key]
         app["emails"] += 1
+        app["seen"].add(r["status"])
         if RANK[r["status"]] > RANK[app["status"]]:
             app["status"] = r["status"]
         try:
@@ -160,10 +168,32 @@ def group_applications(cache):
     return list(apps.values())
 
 
+def build_flows(apps):
+    counts = Counter()
+    for a in apps:
+        seen = a["seen"]
+        if "Offer" in seen:
+            if "Interviewing" in seen:
+                counts[("Applied", "Interviewing")] += 1
+                counts[("Interviewing", "Offer")] += 1
+            else:
+                counts[("Applied", "Offer")] += 1
+        elif "Rejected" in seen:
+            if "Interviewing" in seen:
+                counts[("Applied", "Interviewing")] += 1
+                counts[("Interviewing", "Rejected")] += 1
+            else:
+                counts[("Applied", "Rejected")] += 1
+        elif "Interviewing" in seen:
+            counts[("Applied", "Interviewing")] += 1
+        else:
+            counts[("Applied", "No response yet")] += 1
+    return [{"from": f, "to": t, "flow": n} for (f, t), n in counts.items()]
+
+
 def render(cache):
     apps = group_applications(cache)
-    counts = Counter(a["status"] for a in apps)
-    data = [counts.get(s, 0) for s in STATUSES]
+    flows = build_flows(apps)
     apps.sort(key=lambda a: a["last_date"] or 0, reverse=True)
     table = "".join(
         f"<tr><td>{html.escape(a['company'])}</td><td>{html.escape(a['role'])}</td>"
@@ -171,21 +201,38 @@ def render(cache):
         f"<td>{a['status']}</td><td>{a['emails']}</td></tr>"
         for a in apps
     )
+    colors_json = json.dumps(STATUS_COLORS)
     page = f"""<!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="refresh" content="{REFRESH_SECONDS}">
 <title>Job Application Stats</title>
-<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chartjs-chart-sankey@0.25.1/dist/chartjs-chart-sankey.min.js"></script>
 <style>body{{font-family:system-ui;max-width:900px;margin:2rem auto;padding:0 1rem}}
 table{{width:100%;border-collapse:collapse;font-size:14px}}td,th{{border-bottom:1px solid #ddd;padding:6px;text-align:left}}</style>
 </head><body>
 <h1>Job Applications (last 90 days)</h1>
 <p>Applications: {len(apps)} · Updated {time.strftime('%Y-%m-%d %H:%M')}</p>
-<canvas id="c" height="120"></canvas>
+<canvas id="c" height="160"></canvas>
 <table><tr><th>Company</th><th>Role</th><th>Last email</th><th>Status</th><th>Emails</th></tr>{table}</table>
 <script>
-new Chart(document.getElementById('c'), {{type:'bar',
-  data:{{labels:{json.dumps(STATUSES)}, datasets:[{{label:'Applications', data:{json.dumps(data)}}}]}},
-  options:{{plugins:{{legend:{{display:false}}}}}}}});
+const STATUS_COLORS = {colors_json};
+const colorOf = name => STATUS_COLORS[name] || "#999999";
+const endName = (ctx, side) => {{
+  const r = ctx.raw || {{}};
+  const v = r[side] !== undefined ? r[side] : (r._custom && r._custom[side]);
+  return typeof v === "string" ? v : ((v && v.key) || "");
+}};
+new Chart(document.getElementById("c"), {{
+  type: "sankey",
+  data: {{ datasets: [{{
+    data: {json.dumps(flows)},
+    colorMode: "from",
+    colorFrom: ctx => colorOf(endName(ctx, "from")),
+    colorTo: ctx => colorOf(endName(ctx, "to")),
+    size: "max"
+  }}] }},
+  options: {{ plugins: {{ legend: {{ display: false }} }} }}
+}});
 </script></body></html>"""
     with open(OUT, "w", encoding="utf-8") as f:
         f.write(page)

@@ -2,3 +2,4 @@ credentials.json
 applications.html
 token.json
 classified.json
+__pycache__

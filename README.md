@@ -24,6 +24,28 @@ Install the Python packages used by the script:
 python -m pip install anthropic google-auth google-auth-oauthlib google-api-python-client
 ```
 
+Or:
+
+```bash
+python -m pip install -r ./requirements.txt
+```
+
+## Development
+
+Create and activate a virtual environment, then install the project dependencies (including pytest):
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+```
+
+On macOS or Linux, activate the environment with `source .venv/bin/activate` instead. Run the test suite from the project folder with:
+
+```bash
+python -m pytest -q
+```
+
 ## Setup
 
 1. In Google Cloud, enable the Gmail API and create OAuth credentials for a **Desktop app**. Save the downloaded file as `credentials.json` in this project folder. The first run opens a browser for Google sign-in and consent; the resulting `token.json` stores the local OAuth token.
